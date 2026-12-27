@@ -1,0 +1,412 @@
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local UIS = game:GetService("UserInputService")
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local env = (getgenv and getgenv()) or _G
+if env.FPSStop then pcall(env.FPSStop) end
+
+local mode = nil
+local generation = 0
+local records = {}
+local connections = {}
+
+local settings = {
+	blox = {particles = 0.2, decal = 0.5, effects = 0.2},
+	other = {particles = 0.05, decal = 0.9, effects = 0}
+}
+
+local rendering = nil
+local originalQuality = nil
+pcall(function()
+	rendering = settings().Rendering
+	originalQuality = rendering.QualityLevel
+end)
+
+local function connect(signal, fn)
+	table.insert(connections, signal:Connect(fn))
+end
+
+local function inCharacter(object)
+	local node = object.Parent
+	while node and node ~= workspace do
+		if node:IsA("Model") and node:FindFirstChildOfClass("Humanoid") then
+			return true
+		end
+		node = node.Parent
+	end
+	return false
+end
+
+-- دائمًا يحسب من القيمة الأصلية، ما يضرب التخفيف مرتين
+local function change(object, property, fn)
+	records[object] = records[object] or {}
+	if records[object][property] == nil then
+		records[object][property] = object[property]
+	end
+	local original = records[object][property]
+	pcall(function()
+		object[property] = fn(original)
+	end)
+end
+
+local function applyObject(object)
+	if not mode or inCharacter(object) then return end
+	local s = settings[mode]
+
+	if object == Lighting then
+		change(object, "GlobalShadows", function() return false end)
+		change(object, "EnvironmentDiffuseScale", function(v) return v * 0.3 end)
+		change(object, "EnvironmentSpecularScale", function() return 0 end)
+		return
+	end
+
+	if object:IsA("Terrain") then
+		change(object, "WaterWaveSize", function() return 0 end)
+		change(object, "WaterWaveSpeed", function() return 0 end)
+		change(object, "WaterReflectance", function() return 0 end)
+		change(object, "CastShadow", function() return false end)
+		return
+	end
+
+	if object:IsA("MeshPart") and mode == "other" then
+		change(object, "TextureID", function() return "" end)
+	end
+
+	if object:IsA("BasePart") then
+		change(object, "CastShadow", function() return false end)
+		change(object, "Reflectance", function() return 0 end)
+		if object.Material ~= Enum.Material.Neon
+			and object.Material ~= Enum.Material.ForceField then
+			change(object, "Material", function()
+				return Enum.Material.SmoothPlastic
+			end)
+		end
+	end
+
+	if object:IsA("ParticleEmitter") then
+		change(object, "Rate", function(v) return v * s.particles end)
+		change(object, "Lifetime", function(v)
+			return NumberRange.new(v.Min * 0.6, v.Max * 0.6)
+		end)
+	elseif object:IsA("Trail") then
+		change(object, "Lifetime", function(v) return v * 0.5 end)
+	elseif object:IsA("Beam") then
+		change(object, "Segments", function(v) return math.min(v, 4) end)
+	elseif object:IsA("Smoke") then
+		change(object, "Opacity", function(v) return v * 0.4 end)
+		change(object, "Size", function(v) return v * 0.5 end)
+	elseif object:IsA("Fire") then
+		change(object, "Size", function(v) return v * 0.5 end)
+		change(object, "Heat", function(v) return v * 0.5 end)
+	elseif object:IsA("Decal") then
+		change(object, "Transparency", function(v)
+			return math.max(v, s.decal)
+		end)
+	elseif object:IsA("Light") then
+		change(object, "Shadows", function() return false end)
+		change(object, "Brightness", function(v) return v * 0.7 end)
+	elseif object:IsA("BloomEffect") or object:IsA("SunRaysEffect") then
+		change(object, "Intensity", function(v) return v * s.effects end)
+	elseif object:IsA("BlurEffect") then
+		change(object, "Size", function(v) return v * s.effects end)
+	elseif object:IsA("DepthOfFieldEffect") then
+		change(object, "FarIntensity", function(v) return v * s.effects end)
+		change(object, "NearIntensity", function(v) return v * s.effects end)
+	elseif object:IsA("Atmosphere") then
+		change(object, "Density", function(v) return v * 0.2 end)
+	elseif object:IsA("Clouds") then
+		change(object, "Density", function() return 0 end)
+		change(object, "Cover", function() return 0 end)
+	elseif object:IsA("Sky") then
+		change(object, "CelestialBodiesShown", function() return false end)
+	end
+end
+
+local function restoreAll()
+	for object, properties in pairs(records) do
+		for property, value in pairs(properties) do
+			pcall(function()
+				object[property] = value
+			end)
+		end
+	end
+	records = {}
+end
+
+local function applyAll()
+	local myGeneration = generation
+
+	applyObject(Lighting)
+	applyObject(workspace.Terrain)
+	for _, object in ipairs(Lighting:GetChildren()) do
+		applyObject(object)
+	end
+
+	local objects = workspace:GetDescendants()
+	for i, object in ipairs(objects) do
+		if myGeneration ~= generation then return end
+		applyObject(object)
+		if i % 400 == 0 then
+			task.wait()
+		end
+	end
+end
+
+-- الواجهة
+local gui = Instance.new("ScreenGui")
+gui.Name = "FPSBooster"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 999
+
+local parent = playerGui
+pcall(function()
+	if gethui then parent = gethui() end
+end)
+gui.Parent = parent
+
+local function create(class, parentObject, properties)
+	local object = Instance.new(class)
+	for key, value in pairs(properties) do
+		object[key] = value
+	end
+	object.Parent = parentObject
+	return object
+end
+
+local function corner(object, size)
+	create("UICorner", object, {CornerRadius = UDim.new(0, size)})
+end
+
+local main = create("Frame", gui, {
+	Size = UDim2.fromOffset(230, 200),
+	Position = UDim2.new(0.5, -115, 0.5, -100),
+	BackgroundColor3 = Color3.fromRGB(18, 25, 40),
+	BorderSizePixel = 0,
+	Active = true
+})
+corner(main, 12)
+create("UIStroke", main, {
+	Color = Color3.fromRGB(31, 209, 193),
+	Thickness = 2
+})
+
+local title = create("TextButton", main, {
+	Size = UDim2.new(1, -45, 0, 42),
+	Position = UDim2.fromOffset(12, 0),
+	BackgroundTransparency = 1,
+	AutoButtonColor = false,
+	Font = Enum.Font.GothamBold,
+	TextSize = 17,
+	TextColor3 = Color3.new(1, 1, 1),
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Text = "FPS: --"
+})
+
+local close = create("TextButton", main, {
+	Size = UDim2.fromOffset(30, 30),
+	Position = UDim2.new(1, -38, 0, 7),
+	BackgroundColor3 = Color3.fromRGB(235, 70, 70),
+	Font = Enum.Font.GothamBold,
+	TextSize = 15,
+	TextColor3 = Color3.new(1, 1, 1),
+	Text = "X"
+})
+corner(close, 8)
+
+local small = create("TextButton", gui, {
+	Size = UDim2.fromOffset(58, 58),
+	BackgroundColor3 = Color3.fromRGB(18, 25, 40),
+	Font = Enum.Font.GothamBold,
+	TextSize = 14,
+	TextColor3 = Color3.fromRGB(31, 209, 193),
+	Text = "FPS",
+	Visible = false
+})
+corner(small, 10)
+create("UIStroke", small, {
+	Color = Color3.fromRGB(31, 209, 193),
+	Thickness = 2
+})
+
+local buttons = {}
+
+local function makeButton(name, text, y)
+	local button = create("TextButton", main, {
+		Size = UDim2.new(1, -24, 0, 52),
+		Position = UDim2.fromOffset(12, y),
+		BackgroundColor3 = Color3.fromRGB(35, 48, 72),
+		Font = Enum.Font.GothamBold,
+		TextSize = 16,
+		TextColor3 = Color3.new(1, 1, 1),
+		Text = text .. ": OFF"
+	})
+	corner(button, 10)
+	buttons[name] = {button = button, text = text}
+	return button
+end
+
+local bloxButton = makeButton("blox", "Blox Fruits", 55)
+local otherButton = makeButton("other", "Other Maps", 120)
+
+local function updateButtons()
+	for name, info in pairs(buttons) do
+		local enabled = mode == name
+		info.button.Text = info.text .. (enabled and ": ON" or ": OFF")
+		info.button.BackgroundColor3 = enabled
+			and Color3.fromRGB(20, 140, 125)
+			or Color3.fromRGB(35, 48, 72)
+	end
+end
+
+local function toggle(newMode)
+	generation = generation + 1
+	restoreAll()
+	mode = (mode ~= newMode) and newMode or nil
+
+	if setfpscap then
+		pcall(setfpscap, mode and 120 or 60)
+	end
+
+	if rendering then
+		pcall(function()
+			rendering.QualityLevel = mode
+				and Enum.QualityLevel.Level01
+				or originalQuality
+		end)
+	end
+
+	updateButtons()
+	if mode then
+		task.spawn(applyAll)
+	end
+end
+
+connect(bloxButton.Activated, function() toggle("blox") end)
+connect(otherButton.Activated, function() toggle("other") end)
+
+connect(workspace.DescendantAdded, function(object)
+	if object:IsA("Humanoid") and object.Parent then
+		for _, descendant in ipairs(object.Parent:GetDescendants()) do
+			if records[descendant] then
+				for property, value in pairs(records[descendant]) do
+					pcall(function()
+						descendant[property] = value
+					end)
+				end
+				records[descendant] = nil
+			end
+		end
+	else
+		applyObject(object)
+	end
+end)
+
+connect(Lighting.DescendantAdded, applyObject)
+
+-- التحريك
+local drag = nil
+local moved = false
+local dragEndedAt = 0
+
+local function makeDraggable(handle, target)
+	connect(handle.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.Touch
+			or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			drag = {
+				input = input,
+				start = input.Position,
+				position = target.Position,
+				target = target
+			}
+			moved = false
+		end
+	end)
+end
+
+makeDraggable(title, main)
+makeDraggable(small, small)
+
+connect(UIS.InputChanged, function(input)
+	if not drag then return end
+	local isMouseMove =
+		drag.input.UserInputType == Enum.UserInputType.MouseButton1
+		and input.UserInputType == Enum.UserInputType.MouseMovement
+	if input ~= drag.input and not isMouseMove then return end
+
+	local delta = input.Position - drag.start
+	if math.abs(delta.X) + math.abs(delta.Y) > 8 then
+		moved = true
+	end
+	if moved then
+		drag.target.Position = UDim2.new(
+			drag.position.X.Scale,
+			drag.position.X.Offset + delta.X,
+			drag.position.Y.Scale,
+			drag.position.Y.Offset + delta.Y
+		)
+	end
+end)
+
+connect(UIS.InputEnded, function(input)
+	if drag and (input == drag.input
+		or input.UserInputType == Enum.UserInputType.MouseButton1) then
+		if moved then dragEndedAt = os.clock() end
+		drag = nil
+	end
+end)
+
+connect(close.Activated, function()
+	small.Position = main.Position
+	main.Visible = false
+	small.Visible = true
+end)
+
+connect(small.Activated, function()
+	if moved and os.clock() - dragEndedAt < 0.25 then
+		moved = false
+		return
+	end
+	moved = false
+	main.Position = small.Position
+	small.Visible = false
+	main.Visible = true
+end)
+
+local frames = 0
+local elapsed = 0
+
+connect(RunService.RenderStepped, function(delta)
+	frames = frames + 1
+	elapsed = elapsed + delta
+	if elapsed >= 0.5 then
+		local fps = math.floor(frames / elapsed + 0.5)
+		title.Text = "FPS: " .. fps
+		small.Text = fps .. "\nFPS"
+		frames = 0
+		elapsed = 0
+	end
+end)
+
+env.FPSStop = function()
+	generation = generation + 1
+	mode = nil
+	restoreAll()
+	for _, connection in ipairs(connections) do
+		connection:Disconnect()
+	end
+	if setfpscap then pcall(setfpscap, 60) end
+	if rendering and originalQuality then
+		pcall(function()
+			rendering.QualityLevel = originalQuality
+		end)
+	end
+	gui:Destroy()
+end
+
+updateButtons()
+print("FPS Booster Loaded")
